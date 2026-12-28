@@ -1,0 +1,291 @@
+import streamlit as st
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+st.set_page_config(page_title="MHD Log Analyzer", layout="wide", initial_sidebar_state="collapsed")
+
+st.markdown("""
+<style>
+    .stApp { background-color: #0b0e14; }
+    .block-container { padding-top: 1.5rem; max-width: 1100px; }
+    h1 { font-weight: 600; letter-spacing: -0.5px; }
+    h2 { font-size: 1.15rem; font-weight: 600; margin-top: 1.8rem; color: #e5e7eb; }
+    .finding {
+        padding: 16px 20px;
+        border-radius: 12px;
+        margin: 12px 0;
+        line-height: 1.55;
+        background: #161b22;
+        border: 1px solid #21262d;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+    }
+    .err { border-left: 4px solid #f85149; }
+    .warn { border-left: 4px solid #d29922; }
+    .ok { border-left: 4px solid #3fb950; }
+    div[data-testid="stMetric"] {
+        background: #161b22;
+        border: 1px solid #21262d;
+        border-radius: 12px;
+        padding: 16px 12px 8px 12px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+    }
+    div[data-testid="stMetric"] label { color: #8b949e; font-size: 0.85rem; }
+    div[data-testid="stMetric"] div[data-testid="stMetricValue"] { font-size: 1.6rem; font-weight: 600; }
+    .stCaption { color: #8b949e !important; }
+</style>
+""", unsafe_allow_html=True)
+
+st.title("MHD Log Analyzer")
+st.caption("Personal pull analysis")
+
+uploaded = st.file_uploader("Upload MHD .csv", type=["csv"])
+if not uploaded:
+    st.stop()
+
+# Original working parser — do not change
+df = pd.read_csv(uploaded, comment="#")
+df.columns = [c.strip() for c in df.columns]
+st.success(f"Loaded {len(df)} rows")
+
+# Pull detection
+if "Accel Ped. Pos. (%)" in df.columns and "RPM (rpm)" in df.columns:
+    mask = (df["Accel Ped. Pos. (%)"] > 90) & (df["RPM (rpm)"].diff().fillna(0) > 5)
+    if mask.any():
+        start = mask.idxmax()
+        end = mask[::-1].idxmax()
+        pull = df.loc[start:end].copy()
+    else:
+        pull = df.copy()
+else:
+    pull = df.copy()
+
+# Columns
+b_col = "Boost (PSI)" if "Boost (PSI)" in pull.columns else None
+t_col = "Boost target (PSI)" if "Boost target (PSI)" in pull.columns else None
+r_col = "Rail pressure mean 1 (PSI)" if "Rail pressure mean 1 (PSI)" in pull.columns else None
+w_col = "WGDC 1 (%)" if "WGDC 1 (%)" in pull.columns else None
+tim_cols = [c for c in pull.columns if "Timing Cor" in c]
+iat_col = "IAT (°F)" if "IAT (°F)" in pull.columns else ("IAT (*F)" if "IAT (*F)" in pull.columns else None)
+cool_col = "Coolant (°F)" if "Coolant (°F)" in pull.columns else ("Coolant (*F)" if "Coolant (*F)" in pull.columns else None)
+
+# ---- Summary Cards ----
+st.subheader("Pull Summary")
+
+# Calculate values first
+delta = None
+avg_boost = None
+avg_target = None
+max_boost = None
+drop = None
+start_r = None
+min_r = None
+drop_rpm = None
+end_wg = None
+max_wg = None
+worst = None
+worst_cyl = None
+
+if b_col and t_col:
+    avg_boost = pull[b_col].mean()
+    avg_target = pull[t_col].mean()
+    delta = avg_boost - avg_target
+    max_boost = pull[b_col].max()
+
+if r_col and len(pull) > 5:
+    start_r = pull[r_col].iloc[:8].mean()
+    min_r = pull[r_col].min()
+    drop = ((min_r - start_r) / start_r) * 100
+    min_idx = pull[r_col].idxmin()
+    drop_rpm = pull.loc[min_idx, "RPM (rpm)"] if "RPM (rpm)" in pull.columns else 0
+
+if w_col and len(pull) > 5:
+    end_wg = pull[w_col].iloc[-12:].mean()
+    max_wg = pull[w_col].max()
+
+if tim_cols:
+    worst = pull[tim_cols].min().min()
+    worst_cyl = pull[tim_cols].min().idxmin()
+
+# Display cards with more detail
+c1, c2, c3, c4 = st.columns(4)
+
+with c1:
+    if delta is not None:
+        st.metric("Boost vs Target", f"{delta:+.1f} psi")
+        st.caption(f"Avg {avg_boost:.1f} psi  ·  Target {avg_target:.1f} psi")
+        st.caption(f"Max boost {max_boost:.1f} psi")
+    else:
+        st.metric("Boost", "—")
+
+with c2:
+    if drop is not None:
+        st.metric("Rail Pressure", f"{drop:.0f}%")
+        st.caption(f"Start {start_r:.0f} psi  →  Min {min_r:.0f} psi")
+        st.caption(f"Lowest at {drop_rpm:.0f} rpm")
+    else:
+        st.metric("Rail", "—")
+
+with c3:
+    if end_wg is not None:
+        st.metric("WGDC", f"{end_wg:.0f}%")
+        st.caption(f"End of pull  ·  Max {max_wg:.0f}%")
+        reserve = 100 - end_wg
+        st.caption(f"{reserve:.0f}% reserve left")
+    else:
+        st.metric("WGDC", "—")
+
+with c4:
+    if worst is not None:
+        cyl_name = worst_cyl.replace(" Timing Cor (*)", "").replace("Cyl", "Cyl ")
+        st.metric("Timing Pull", f"{worst:.1f}°")
+        st.caption(f"Worst on {cyl_name}")
+    else:
+        st.metric("Timing", "—")
+
+# Extra info
+st.markdown("")
+info1, info2, info3 = st.columns(3)
+rpm_start = pull["RPM (rpm)"].iloc[0] if "RPM (rpm)" in pull.columns else 0
+rpm_end = pull["RPM (rpm)"].iloc[-1] if "RPM (rpm)" in pull.columns else 0
+info1.caption(f"**RPM:** {rpm_start:.0f} → {rpm_end:.0f}")
+if iat_col:
+    info2.caption(f"**IAT:** {pull[iat_col].min():.0f}–{pull[iat_col].max():.0f}°F")
+if cool_col:
+    info3.caption(f"**Coolant max:** {pull[cool_col].max():.0f}°F")
+
+# ---- Findings ----
+st.subheader("Findings")
+
+if b_col and t_col and delta is not None:
+    if delta < -1.2:
+        st.markdown(f'''
+        <div class="finding warn">
+        <b>Boost under target ({abs(delta):.1f} psi low)</b><br>
+        The turbo is not quite hitting the requested boost. This is common on a first base map with a new turbo.<br><br>
+        <b>Possible causes:</b><br>
+        • Boost control tables not fully dialed in for the 6769 yet<br>
+        • Small boost leak in the charge piping<br>
+        • Wastegate actuator not fully following the request<br><br>
+        <b>What to check:</b> WGDC ended around {end_wg:.0f}% — there is still headroom. The next revision can raise the target.
+        </div>
+        ''', unsafe_allow_html=True)
+    elif delta > 1.5:
+        st.markdown(f'''
+        <div class="finding err">
+        <b>Boost over target (+{delta:.1f} psi)</b><br>
+        The turbo is exceeding the requested boost. This can increase stress on the engine and fuel system.
+        </div>
+        ''', unsafe_allow_html=True)
+    else:
+        st.markdown('''
+        <div class="finding ok">
+        <b>Boost tracking well</b><br>
+        Boost is holding close to the target throughout the pull. Boost control looks solid.
+        </div>
+        ''', unsafe_allow_html=True)
+
+if r_col and drop is not None:
+    if drop < -20:
+        st.markdown(f'''
+        <div class="finding err">
+        <b>Rail pressure drops under load ({abs(drop):.0f}%)</b><br>
+        Rail pressure fell from ~{start_r:.0f} psi down to {min_r:.0f} psi around {drop_rpm:.0f} rpm.<br>
+        On a Gen1 B58 with a TU HPFP this usually means the high-pressure pump is struggling to keep up with fuel demand at higher RPM and boost.<br><br>
+        <b>Possible causes:</b><br>
+        • Fuel demand exceeds what the HPFP can deliver at this load<br>
+        • HPFP duty cycle near its limit<br>
+        • Less commonly a logging artifact (timing pull at the same time makes a real issue more likely)<br><br>
+        <b>What to check:</b> Send this log to your tuner. Ask them to also log rail pressure target. Avoid sustained hard pulls past ~{drop_rpm:.0f} rpm until they review it.
+        </div>
+        ''', unsafe_allow_html=True)
+    elif drop < -10:
+        st.markdown(f'''
+        <div class="finding warn">
+        <b>Mild rail pressure drop ({abs(drop):.0f}%)</b><br>
+        Rail pressure dipped under load but recovered. Worth watching as you raise boost, but not critical on this pull.
+        </div>
+        ''', unsafe_allow_html=True)
+    else:
+        st.markdown('''
+        <div class="finding ok">
+        <b>Rail pressure stable</b><br>
+        No significant drop under load. The HPFP is keeping up on this run.
+        </div>
+        ''', unsafe_allow_html=True)
+
+if tim_cols and worst is not None:
+    if worst < -3:
+        st.markdown(f'''
+        <div class="finding warn">
+        <b>Timing pull on {worst_cyl.replace(" Timing Cor (*)", "")} ({worst:.1f}°)</b><br>
+        One cylinder pulled timing. Small pulls are normal while a map is being refined, but larger ones should be checked.<br><br>
+        <b>Possible causes:</b><br>
+        • Spark plug or ignition coil on that cylinder<br>
+        • Fuel quality or ethanol content different from what the tune expects<br>
+        • Low-RPM load area still being calibrated<br><br>
+        <b>What to check:</b> If the same cylinder keeps pulling, swap its plug with a neighbor and re-log. If the pull moves with the plug, replace it.
+        </div>
+        ''', unsafe_allow_html=True)
+    else:
+        st.markdown('''
+        <div class="finding ok">
+        <b>Timing looks clean</b><br>
+        No major cylinder-specific timing pull on this run.
+        </div>
+        ''', unsafe_allow_html=True)
+
+if w_col and end_wg is not None:
+    if end_wg > 92:
+        st.markdown(f'''
+        <div class="finding warn">
+        <b>WGDC near max ({end_wg:.0f}%)</b><br>
+        Wastegate duty is high at the end of the pull. The turbo is working hard and has limited room left for more boost.
+        </div>
+        ''', unsafe_allow_html=True)
+    else:
+        st.markdown(f'''
+        <div class="finding ok">
+        <b>WGDC has reserve ({end_wg:.0f}%)</b><br>
+        Wastegate duty still has headroom. The map can safely request more boost on the next revision if desired.
+        </div>
+        ''', unsafe_allow_html=True)
+
+# ---- Charts ----
+st.subheader("Charts")
+fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+                    subplot_titles=("Boost vs Target", "Rail Pressure", "Timing Corrections"))
+
+if b_col:
+    fig.add_trace(go.Scatter(x=pull["RPM (rpm)"], y=pull[b_col], name="Boost",
+                             line=dict(color="#f59e0b", width=2.5)), row=1, col=1)
+if t_col:
+    fig.add_trace(go.Scatter(x=pull["RPM (rpm)"], y=pull[t_col], name="Target",
+                             line=dict(color="#6b7280", width=1.5, dash="dot")), row=1, col=1)
+if r_col:
+    fig.add_trace(go.Scatter(x=pull["RPM (rpm)"], y=pull[r_col], name="Rail Pressure",
+                             line=dict(color="#ef4444", width=2)), row=2, col=1)
+colors = ["#60a5fa", "#34d399", "#f472b6", "#a78bfa", "#fbbf24", "#fb7185"]
+for i, c in enumerate(tim_cols):
+    fig.add_trace(go.Scatter(x=pull["RPM (rpm)"], y=pull[c],
+                             name=c.replace(" Timing Cor (*)", ""),
+                             line=dict(color=colors[i % len(colors)], width=1.3)), row=3, col=1)
+
+fig.update_layout(height=780, template="plotly_dark", showlegend=True,
+                  legend=dict(orientation="h", y=1.02), margin=dict(t=40))
+fig.update_xaxes(title_text="RPM", row=3, col=1)
+st.plotly_chart(fig, use_container_width=True)
+
+# Export summary
+st.subheader("Tuner Summary")
+summary = f"""Pull: {rpm_start:.0f}-{rpm_end:.0f} RPM
+Boost vs target: {delta:+.1f} psi
+Rail drop: {drop:.0f}% (min {min_r:.0f} psi at {drop_rpm:.0f} rpm)
+WGDC end: {end_wg:.0f}%
+Worst timing: {worst:.1f}° on {worst_cyl if worst_cyl else 'N/A'}
+"""
+st.code(summary)
+st.download_button("Download summary", summary, file_name="pull_summary.txt")
+
+with st.expander("Raw pull data"):
+    st.dataframe(pull, use_container_width=True)
