@@ -251,6 +251,108 @@ if w_col and end_wg is not None:
         </div>
         ''', unsafe_allow_html=True)
 
+# ---- Additional channel checks ----
+lambda_col = "Lambda 1 (AFR)" if "Lambda 1 (AFR)" in pull.columns else None
+stft_col = "STFT 1 (-)" if "STFT 1 (-)" in pull.columns else None
+load_act = "Load act. (%)" if "Load act. (%)" in pull.columns else None
+load_req = "Load req. (%)" if "Load req. (%)" in pull.columns else None
+eth_col = "Ethanol Content (Active) (%)" if "Ethanol Content (Active) (%)" in pull.columns else None
+
+if lambda_col:
+    min_lambda = pull[lambda_col].min()
+    avg_lambda = pull[lambda_col].mean()
+    if min_lambda < 0.75:
+        st.markdown(f'''
+        <div class="finding warn">
+        <b>Lambda went rich (min {min_lambda:.2f})</b><br>
+        AFR dipped quite rich during the pull. Average was {avg_lambda:.2f}. Running rich is safer than lean, but staying this rich at higher boost can wash the oil off the cylinder walls over time and reduce power.<br><br>
+        <b>Possible causes:</b><br>
+        • Base map is still conservative on fueling<br>
+        • Ethanol content is higher than the tune expects<br>
+        • MAF scaling or injector data still being refined<br><br>
+        <b>What to check:</b> If this happens on multiple pulls and you’re already on the ethanol content you told your tuner, mention it on the next revision. They can lean it out a bit once they’re confident the fuel system is stable.
+        </div>
+        ''', unsafe_allow_html=True)
+    elif min_lambda > 1.05:
+        st.markdown(f'''
+        <div class="finding err">
+        <b>Lambda went lean (min {min_lambda:.2f})</b><br>
+        AFR got lean under load. This is more concerning than running rich — lean conditions under boost can raise exhaust gas temperatures and increase the risk of detonation.<br><br>
+        <b>Possible causes:</b><br>
+        • Fuel system not keeping up (check rail pressure at the same time)<br>
+        • Ethanol content lower than the tune expects<br>
+        • Boost higher than the map was calibrated for<br><br>
+        <b>What to do:</b> Avoid hard pulls until your tuner reviews the log. Send them this pull and note the RPM where lambda went lean.
+        </div>
+        ''', unsafe_allow_html=True)
+    else:
+        st.markdown(f'''
+        <div class="finding ok">
+        <b>Lambda looks reasonable</b><br>
+        Min {min_lambda:.2f}, average {avg_lambda:.2f} during the pull. Fueling is in a safe range.
+        </div>
+        ''', unsafe_allow_html=True)
+
+if stft_col:
+    avg_stft = pull[stft_col].mean()
+    if abs(avg_stft) > 8:
+        direction = "pulling fuel" if avg_stft < 0 else "adding fuel"
+        st.markdown(f'''
+        <div class="finding warn">
+        <b>Fuel trims active (avg {avg_stft:+.1f}%)</b><br>
+        Short-term fuel trims are {direction}. Large trims mean the ECU is correcting for something the base map isn’t accounting for yet.<br><br>
+        <b>Possible causes:</b><br>
+        • Ethanol content different from what the tune was built for<br>
+        • MAF curve or injector scaling still being dialed in<br>
+        • Small vacuum or boost leak<br><br>
+        <b>What to check:</b> If you’re running a consistent ethanol blend, let your tuner know the actual content (or that you don’t have a flex sensor). Consistent large trims in the same direction are useful data for the next revision.
+        </div>
+        ''', unsafe_allow_html=True)
+    else:
+        st.markdown(f'''
+        <div class="finding ok">
+        <b>Fuel trims calm</b><br>
+        Average STFT {avg_stft:+.1f}% — within a normal range. The ECU isn’t making large corrections.
+        </div>
+        ''', unsafe_allow_html=True)
+
+if load_act and load_req:
+    avg_load_act = pull[load_act].mean()
+    avg_load_req = pull[load_req].mean()
+    load_delta = avg_load_act - avg_load_req
+    if abs(load_delta) > 15:
+        st.markdown(f'''
+        <div class="finding warn">
+        <b>Load not matching request</b><br>
+        Actual load averaged {avg_load_act:.0f}% vs requested {avg_load_req:.0f}%. The engine isn’t fully reaching the load the map is asking for.<br><br>
+        <b>Possible causes:</b><br>
+        • Boost not hitting target (see boost finding above)<br>
+        • Throttle not fully open<br>
+        • Intake or exhaust restriction<br>
+        • Map still in the process of being refined<br><br>
+        <b>What to check:</b> Compare this with the boost vs target result. If boost is also low, fixing boost control will usually bring load up with it.
+        </div>
+        ''', unsafe_allow_html=True)
+
+if eth_col:
+    eth_val = pull[eth_col].iloc[-1]
+    if eth_val == 0:
+        st.markdown('''
+        <div class="finding warn">
+        <b>Ethanol shows 0%</b><br>
+        The log shows 0% ethanol. If you’re running an E-blend and don’t have a flex fuel sensor installed, this is normal — the ECU has no way to measure the real content.<br><br>
+        <b>What this means:</b> Your tuner is relying on you telling them what you’re actually putting in the tank. If the real ethanol content is different from what they tuned for, fueling and timing can be off.<br><br>
+        <b>What to do:</b> Keep using the same blend (or tell them when you change it). If you want the ECU to see the real content automatically, a flex fuel sensor is the upgrade.
+        </div>
+        ''', unsafe_allow_html=True)
+    else:
+        st.markdown(f'''
+        <div class="finding ok">
+        <b>Ethanol content: {eth_val:.0f}%</b><br>
+        The ECU is reading ethanol. Make sure this matches what you’re actually running.
+        </div>
+        ''', unsafe_allow_html=True)
+
 # ---- Charts ----
 st.subheader("Charts")
 fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.08,
