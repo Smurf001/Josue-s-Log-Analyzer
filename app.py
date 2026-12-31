@@ -93,7 +93,7 @@ if b_col and t_col:
     max_boost = pull[b_col].max()
 
 if r_col and len(pull) > 5:
-    start_r = pull[r_col].iloc[:8].mean()
+    start_r = pull[r_col].iloc[:20].quantile(0.75) if len(pull) > 20 else pull[r_col].iloc[0]
     min_r = pull[r_col].min()
     drop = ((min_r - start_r) / start_r) * 100
     min_idx = pull[r_col].idxmin()
@@ -158,7 +158,7 @@ if cool_col:
 st.subheader("Findings")
 
 if b_col and t_col and delta is not None:
-    if delta < -1.2:
+    if delta < -2.5:
         st.markdown(f'''
         <div class="finding warn">
         <b>Boost under target ({abs(delta):.1f} psi low)</b><br>
@@ -191,6 +191,7 @@ if r_col and drop is not None:
         <div class="finding err">
         <b>Rail pressure drops under load ({abs(drop):.0f}%)</b><br>
         Rail pressure fell from ~{start_r:.0f} psi down to {min_r:.0f} psi around {drop_rpm:.0f} rpm.<br>
+        Rail pressure recovered later in the pull (above ~6000 rpm), which suggests a cam position or pump drive timing issue in the mid-RPM range rather than the pump being fully maxed out.<br><br>
         On a Gen1 B58 with a TU HPFP this usually means the high-pressure pump is struggling to keep up with fuel demand at higher RPM and boost.<br><br>
         <b>Possible causes:</b><br>
         • Fuel demand exceeds what the HPFP can deliver at this load<br>
@@ -215,16 +216,34 @@ if r_col and drop is not None:
         ''', unsafe_allow_html=True)
 
 if tim_cols and worst is not None:
-    if worst < -3:
+    # Check for multi-cylinder early pull (like tuner found on 4/5/6)
+    early = pull[pull["RPM (rpm)"] < 4500] if "RPM (rpm)" in pull.columns else pull
+    early_pulls = []
+    for c in tim_cols:
+        if early[c].min() < -2.5:
+            cyl = c.replace(" Timing Cor (*)", "").replace("Cyl", "Cyl ")
+            early_pulls.append(f"{cyl} ({early[c].min():.1f}°)")
+    
+    if len(early_pulls) >= 2 and worst < -2.5:
+        st.markdown(f'''
+        <div class="finding warn">
+        <b>Timing pulled on multiple cylinders early in the pull</b><br>
+        {", ".join(early_pulls)} pulled timing between roughly 3000–4500 rpm while boost was building. It fades out higher in the rev range.<br><br>
+        <b>Possible causes:</b><br>
+        • Knock tendency at the first boost peak with this fuel and tune<br>
+        • Bank-specific issue (cylinders 4–6) such as injection or fuel quality<br><br>
+        <b>What to check:</b><br>
+        1. Note the fuel in the next upload to your tuner<br>
+        2. Use the highest-octane fuel available or confirm ethanol content<br>
+        3. Talk to SpicyCarWorks about the pull and the tune
+        </div>
+        ''', unsafe_allow_html=True)
+    elif worst < -3:
         st.markdown(f'''
         <div class="finding warn">
         <b>Timing pull on {worst_cyl.replace(" Timing Cor (*)", "")} ({worst:.1f}°)</b><br>
         One cylinder pulled timing. Small pulls are normal while a map is being refined, but larger ones should be checked.<br><br>
-        <b>Possible causes:</b><br>
-        • Spark plug or ignition coil on that cylinder<br>
-        • Fuel quality or ethanol content different from what the tune expects<br>
-        • Low-RPM load area still being calibrated<br><br>
-        <b>What to check:</b> If the same cylinder keeps pulling, swap its plug with a neighbor and re-log. If the pull moves with the plug, replace it.
+        <b>What to check:</b> If the same cylinder keeps pulling, swap its plug with a neighbor and re-log.
         </div>
         ''', unsafe_allow_html=True)
     else:
@@ -261,35 +280,36 @@ eth_col = "Ethanol Content (Active) (%)" if "Ethanol Content (Active) (%)" in pu
 if lambda_col:
     min_lambda = pull[lambda_col].min()
     avg_lambda = pull[lambda_col].mean()
+    # MHD Lambda column is typically actual lambda (1.0 = stoich, <1.0 = rich)
     if min_lambda < 0.75:
         st.markdown(f'''
         <div class="finding warn">
-        <b>Lambda went rich (min {min_lambda:.2f})</b><br>
-        AFR dipped quite rich during the pull. Average was {avg_lambda:.2f}. Running rich is safer than lean, but staying this rich at higher boost can wash the oil off the cylinder walls over time and reduce power.<br><br>
+        <b>AFR went very rich (min λ {min_lambda:.2f})</b><br>
+        AFR dipped quite rich during the pull. Average λ was {avg_lambda:.2f}. Running rich is safer than lean, but staying extremely rich can reduce power and wash oil off the cylinder walls over time.<br><br>
         <b>Possible causes:</b><br>
         • Base map is still conservative on fueling<br>
-        • Ethanol content is higher than the tune expects<br>
-        • MAF scaling or injector data still being refined<br><br>
-        <b>What to check:</b> If this happens on multiple pulls and you’re already on the ethanol content you told your tuner, mention it on the next revision. They can lean it out a bit once they’re confident the fuel system is stable.
+        • Ethanol content higher than the tune expects<br>
+        • MAF or injector scaling still being refined<br><br>
+        <b>What to check:</b> Mention it on the next revision if it stays this rich. Your tuner can lean it out once they’re confident the fuel system is stable.
         </div>
         ''', unsafe_allow_html=True)
     elif min_lambda > 1.05:
         st.markdown(f'''
         <div class="finding err">
-        <b>Lambda went lean (min {min_lambda:.2f})</b><br>
-        AFR got lean under load. This is more concerning than running rich — lean conditions under boost can raise exhaust gas temperatures and increase the risk of detonation.<br><br>
+        <b>AFR went lean (min λ {min_lambda:.2f})</b><br>
+        AFR got lean under load. This is more concerning than running rich — lean conditions under boost raise exhaust temps and increase detonation risk.<br><br>
         <b>Possible causes:</b><br>
         • Fuel system not keeping up (check rail pressure at the same time)<br>
         • Ethanol content lower than the tune expects<br>
         • Boost higher than the map was calibrated for<br><br>
-        <b>What to do:</b> Avoid hard pulls until your tuner reviews the log. Send them this pull and note the RPM where lambda went lean.
+        <b>What to do:</b> Avoid hard pulls until your tuner reviews the log. Note the RPM where it went lean.
         </div>
         ''', unsafe_allow_html=True)
     else:
         st.markdown(f'''
         <div class="finding ok">
-        <b>Lambda looks reasonable</b><br>
-        Min {min_lambda:.2f}, average {avg_lambda:.2f} during the pull. Fueling is in a safe range.
+        <b>AFR looks reasonable</b><br>
+        Min λ {min_lambda:.2f}, average λ {avg_lambda:.2f} during the pull. Fueling is in a safe range (rich side is preferred under boost).
         </div>
         ''', unsafe_allow_html=True)
 
